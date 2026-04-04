@@ -1,11 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
 	"strconv"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Console Colours
@@ -17,22 +18,22 @@ const (
 
 // Defines variables to edit in config file from enviroment vars
 type Config struct {
-	MaxPlayers                 int    `json:"maxPlayers" env:"MAX_PLAYERS"`
-	TCPConsolePort             int    `json:"tcpConsolePort" env:"TCP_CONSOLE_PORT"`
-	ServerPort                 int    `json:"serverPort" env:"SERVER_PORT"`
-	ServerName                 string `json:"serverName" env:"SERVER_NAME"`
-	ServerDescription          string `json:"serverDescription" env:"SERVER_DESCRIPTION"`
-	TCPConsolePassword         string `json:"tcpConsolePassword" env:"TCP_CONSOLE_PASSWORD"`
-	ServerPassword             string `json:"serverPassword" env:"SERVER_PASSWORD"`
-	MOTD                       string `json:"motdMessage" env:"MOTD"`
-	WelcomeMessage             string `json:"welcomeMessage" env:"WELCOME_MESSAGE"`
-	SaveFileLocation           string `json:"saveGamePath" env:"SAVE_LOCATION"`
-	TCPConsoleEnabled          bool   `json:"tcpConsoleEnabled" env:"TCP_CONSOLE_ENABLED"`
-	TCPConsolePasswordRequired bool   `json:"tcpConsoleRequirePassword" env:"TCP_CONSOLE_PASSWORD_REQUIRED"`
+	MaxPlayers         int    `toml:"server.maxPlayers" env:"MAX_PLAYERS"`
+	TCPConsolePort     int    `toml:"tcpConsole.tcpConsolePort" env:"TCP_CONSOLE_PORT"`
+	ServerPort         int    `toml:"server.serverPort" env:"SERVER_PORT"`
+	ServerName         string `toml:"server.serverName" env:"SERVER_NAME"`
+	ServerDescription  string `toml:"server.serverDescription" env:"SERVER_DESCRIPTION"`
+	TCPConsolePassword string `toml:"tcpConsole.tcpConsolePassword" env:"TCP_CONSOLE_PASSWORD"`
+	ServerPassword     string `toml:"server.serverPassword" env:"SERVER_PASSWORD"`
+	// MOTD                       string `toml:"motdMessage" env:"MOTD"` // seems to be depricated
+	// WelcomeMessage             string `toml:"welcomeMessage" env:"WELCOME_MESSAGE"`
+	SaveFileLocation           string `toml:"storage.saveGamePath" env:"SAVE_LOCATION"`
+	TCPConsoleEnabled          bool   `toml:"tcpConsole.tcpConsoleEnabled" env:"TCP_CONSOLE_ENABLED"`
+	TCPConsolePasswordRequired bool   `toml:"tcpConsole.tcpConsoleRequirePassword" env:"TCP_CONSOLE_PASSWORD_REQUIRED"`
 }
 
 func main() {
-	filePath := "UserData/server_config.json"
+	filePath := "UserData/server_config.toml"
 
 	// Read config file
 	data, err := os.ReadFile(filePath)
@@ -42,15 +43,15 @@ func main() {
 	}
 
 	// Convert the file into a map
-	var fullMap map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fullMap); err != nil {
-		fmt.Printf("%sError parsing JSON: %v%s\n", ColRed, err, ColReset)
+	var fullMap map[string]interface{}
+	if _, err := toml.Decode(string(data), &fullMap); err != nil {
+		fmt.Printf("%sError parsing TOML: %v%s\n", ColRed, err, ColReset)
 		return
 	}
 
 	// Extract variables we want to edit
 	var config Config
-	if err := json.Unmarshal(data, &config); err != nil {
+	if _, err := toml.Decode(string(data), &config); err != nil {
 		fmt.Printf("%sError extracting config: %v%s\n", ColRed, err, ColReset)
 		return
 	}
@@ -59,23 +60,57 @@ func main() {
 	updateFromEnv(&config)
 
 	// Convert the updated struct back to map entries
-	updatedConfigBytes, _ := json.Marshal(config)
-	var updatedMap map[string]json.RawMessage
-	json.Unmarshal(updatedConfigBytes, &updatedMap)
-
-	for k, v := range updatedMap {
-		fullMap[k] = v
+	v := reflect.ValueOf(config)
+	t := v.Type()
+	for i := 0; i < v.NumField(); i++ {
+		tag := t.Field(i).Tag.Get("toml")
+		if tag != "" {
+			updateNestedMap(fullMap, tag, v.Field(i).Interface())
+		}
 	}
 
 	// Save the map as the config file
-	finalData, _ := json.MarshalIndent(fullMap, "", "    ")
-	err = os.WriteFile(filePath, finalData, 0644)
+	f, err := os.Create(filePath)
 	if err != nil {
 		fmt.Printf("%sError writing file: %v%s\n", ColRed, err, ColReset)
 		return
 	}
+	defer f.Close()
+
+	encoder := toml.NewEncoder(f)
+	err = encoder.Encode(fullMap)
+	if err != nil {
+		fmt.Printf("%sError encoding TOML: %v%s\n", ColRed, err, ColReset)
+		return
+	}
 
 	fmt.Printf("%sConfig update complete %s\n", ColGreen, ColReset)
+}
+
+// Helper to handle the nested TOML sections
+func updateNestedMap(m map[string]interface{}, path string, value interface{}) {
+
+	// Look for a dot in the tag name
+	for i := 0; i < len(path); i++ {
+
+		// If theres a dot spit into section key
+		if path[i] == '.' {
+
+			// Split at start to i
+			section := path[:i]
+
+			// Split after I to end
+			key := path[i+1:]
+
+			// If the section exists update the value inside it
+			if subMap, ok := m[section].(map[string]interface{}); ok {
+				subMap[key] = value
+				return
+			}
+		}
+	}
+	// If no dot its a top-level key
+	m[path] = value
 }
 
 func updateFromEnv(cfg *Config) {
